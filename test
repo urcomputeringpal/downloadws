@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script="${1:-downloadws}"
+
+[ -f "$script" ] || {
+  echo "error: not a file: $script" >&2
+  exit 1
+}
+
+lines="$(wc -l < "$script" | tr -d '[:space:]')"
+[ "$lines" -lt 100 ] || {
+  echo "error: $script has $lines lines; expected fewer than 100" >&2
+  exit 1
+}
+
+bash -n "$script"
+
+if grep -En '(^|[^[:alnum:]_./-])(node|ruby|python|python2|python3)([[:space:]]|$)' "$script"; then
+  echo "error: $script contains node, ruby, or python calls" >&2
+  exit 1
+fi
+
+echo "ok: $script is valid bash, has $lines lines, and contains no node, ruby, or python calls"

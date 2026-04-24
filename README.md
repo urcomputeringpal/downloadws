@@ -9,9 +9,18 @@ It is intentionally narrow: it uses an Apple Developer web session from
 catalog, and either lists available files or downloads the matching file into
 the current directory.
 
-This is useful when you already know the Apple-hosted filename you want, such as
-an Xcode `.xip`, a simulator runtime `.dmg`, or another file exposed through the
-Apple Developer downloads page.
+## Goals
+
+- List available Apple Developer downloads with their filenames
+- Download a specific file by exact filename match
+- <100 lines of Bash to ensure humans and LLMs can understand wtf is goin on here
+- No dependencies beyond common Unix tools and `jq` for JSON parsing
+
+## Non-goals
+
+- Search for files by partial name, version number, or other metadata
+- Download files by URL or other identifier instead of filename
+- Support for authentication methods other than environment variables
 
 ## Why this exists
 
@@ -108,7 +117,7 @@ share it publicly.
 List available downloads:
 
 ```sh
-./downloadws
+downloadws
 ```
 
 The output is grouped by Apple download name and includes the filenames for each
@@ -116,7 +125,7 @@ download. Once you find the exact file you want, pass that filename as the first
 argument:
 
 ```sh
-./downloadws "Xcode_16.2.xip"
+downloadws "Xcode_16.2.xip"
 ```
 
 The script prints the resolved download URL and saves the file in the current
@@ -151,13 +160,13 @@ names and flags can vary by release.
 Find recent Xcode-related files:
 
 ```sh
-./downloadws | rg 'Xcode|Command Line Tools|Simulator'
+downloadws | rg 'Xcode|Command Line Tools|Simulator'
 ```
 
 Download a simulator runtime by exact filename:
 
 ```sh
-./downloadws "iOS_18.2_Simulator_Runtime.dmg"
+downloadws "iOS_18.2_Simulator_Runtime.dmg"
 ```
 
 Resume with a fresh session if authentication expires:
@@ -165,7 +174,7 @@ Resume with a fresh session if authentication expires:
 ```sh
 fastlane spaceauth -u apple-id@example.com
 export FASTLANE_SESSION='...'
-./downloadws "Xcode_16.2.xip"
+downloadws "Xcode_16.2.xip"
 ```
 
 ## Behavior and Safety
@@ -197,7 +206,7 @@ session and make sure the full value is assigned to `FASTLANE_SESSION`.
 
 ### `no download found with filename`
 
-Run `./downloadws` again and copy the exact filename from the listing. Apple
+Run `downloadws` again and copy the exact filename from the listing. Apple
 filenames often use underscores, version numbers, and platform names that are
 easy to mistype.
 

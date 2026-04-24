@@ -1,158 +1,95 @@
-#!/bin/bash
-set -eo pipefail
+#!/usr/bin/env bash
+set -euo pipefail
 
-: "${FASTLANE_SESSION:?FASTLANE_SESSION not set. Generate one using 'fastlane spaceauth -u <apple_id_email>'}"
+: "${FASTLANE_SESSION:?FASTLANE_SESSION not set. Run: fastlane spaceauth -u <apple_id_email>}"
+
+if [ "$#" -gt 1 ]; then
+  echo "usage: downloadws [filename]" >&2
+  exit 2
+fi
 
 cookie_header="$(
   printf '%b\n' "$FASTLANE_SESSION" |
   awk '
     function emit() {
-      if (name != "" && value != "") {
-        if (out != "") out = out "; "
+      if (name && value) {
+        if (out) out = out "; "
         out = out name "=" value
       }
-      name = ""
-      value = ""
+      name = value = ""
     }
-
-    /^[[:space:]]*-[[:space:]]*!ruby\/object:HTTP::Cookie/ {
-      emit()
-      next
-    }
-
+    /^[[:space:]]*-[[:space:]]*!ruby\/object:HTTP::Cookie/ { emit(); next }
     /^[[:space:]]*name:[[:space:]]*/ {
-      sub(/^[[:space:]]*name:[[:space:]]*/, "", $0)
+      sub(/^[[:space:]]*name:[[:space:]]*/, "")
       name = $0
       next
     }
-
     /^[[:space:]]*value:[[:space:]]*/ {
-      sub(/^[[:space:]]*value:[[:space:]]*/, "", $0)
+      sub(/^[[:space:]]*value:[[:space:]]*/, "")
       value = $0
       next
     }
-
-    END {
-      emit()
-      print out
-    }
+    END { emit(); print out }
   '
 )"
 
-[[ -n "$cookie_header" ]] || {
+[ -n "$cookie_header" ] || {
   echo "error: failed to extract cookies from FASTLANE_SESSION" >&2
   exit 1
 }
 
 body="$(mktemp)"
-headers="$(mktemp)"
 list="$(mktemp)"
 cookies="$(mktemp)"
-unzipped="$(mktemp)"
-trap 'rm -f "$body" "$headers" "$list" "$cookies" "$unzipped"' EXIT
+trap 'rm -f "$body" "$list" "$cookies"' EXIT
 
-print_response_headers() {
-  echo "response headers:" >&2
-  awk '
-    BEGIN { IGNORECASE = 1 }
-    /^HTTP\// ||
-    /^(content-type|content-encoding|location|cache-control|date):/ {
-      print "  " $0
-    }
-  ' "$headers" >&2
-}
+downloadws_url='https://developer.apple.com/services-account/QH65B2/downloadws/listDownloads.action'
 
-print_response_summary() {
-  echo "response summary:" >&2
-  jq -r '
-    def sensitive_key:
-      test("cookie|password|secret|session|token|auth"; "i");
-    def short_value:
-      if type == "string" then .[0:300]
-      elif type == "array" then "array(length=\(length))"
-      elif type == "object" then "object(keys=\(keys_unsorted | join(",")))"
-      else .
-      end;
-
-    "  type: \(type)",
-    "  keys: \((keys_unsorted? // []) | join(", "))",
-    (
-      (to_entries? // [])[]
-      | select(.key | sensitive_key | not)
-      | select(.key != "downloads")
-      | "  \(.key): \(.value | short_value | @json)"
-    )
-  ' "$list" >&2
-}
-
-curl -fsSL \
-  'https://developer.apple.com/services-account/QH65B2/downloadws/listDownloads.action' \
-  -X POST \
-  -d '{}' \
+curl -fsSL "$downloadws_url" -X POST -d '{}' -c "$cookies" -o "$body" \
   -H 'Content-type: application/json' \
-  -H "Cookie: ${cookie_header}" \
-  -c "$cookies" \
-  -D "$headers" \
-  -o "$body"
+  -H "Cookie: $cookie_header"
 
-if gunzip -c "$body" > "$unzipped" 2>/dev/null; then
-  jq > "$list" < "$unzipped"
-elif jq > "$list" < "$body"; then
-  :
-else
-  echo "error: downloads response was neither gzip-compressed JSON nor plain JSON" >&2
-  print_response_headers
+if ! { gunzip -c "$body" 2>/dev/null || cat "$body"; } | jq > "$list"; then
+  echo "error: downloads response was not valid JSON" >&2
   exit 1
 fi
 
-if ! jq -e '.downloads | type == "array"' "$list" >/dev/null; then
-  apple_error="$(
-    jq -r '
-      select(type == "object")
-      | select(has("resultCode") or has("resultString") or has("userString"))
-      | "Apple downloadws returned resultCode=\(.resultCode // "unknown"): \(.resultString // .userString // "unknown error")"
-    ' "$list"
-  )"
-  if [ -n "$apple_error" ]; then
-    echo "error: $apple_error" >&2
-  else
-    echo "error: downloads response JSON did not include a downloads array" >&2
-  fi
-  print_response_headers
-  print_response_summary
+jq -e '.downloads | type == "array"' "$list" >/dev/null || {
+  jq -r '"error: Apple downloadws response did not include downloads: \(.resultString // .userString // .resultCode // "unknown")"' "$list" >&2
   exit 1
-fi
+}
 
-filename_to_download="${1:-}"
-if [ -z "$filename_to_download" ]; then
+filename="${1:-}"
+
+if [ -z "$filename" ]; then
   jq -r '
-    .downloads 
-    | sort_by(.dateCreated | strptime("%m/%d/%y %H:%M") | mktime) 
-    | reverse 
-    | .[] 
+    .downloads
+    | sort_by(.dateCreated | strptime("%m/%d/%y %H:%M") | mktime)
+    | reverse[]
     | "\n## \(.name) (\(.dateCreated))\n------------------------------------------",
       (.files[].filename | "  - \(.)")
   ' "$list"
-
-  printf "\nTo download a file:\n\n   downloadws \"Xcode 42.xip\"\n\n"
-else
-  # find the download with the specified filename and output its URL
-  url=$(jq -r --arg filename "$filename_to_download" '
-    .downloadHost as $host | 
-    .downloads[].files[] | 
-    select(.filename == $filename) | 
-    $host + .remotePath
-  ' "$list")
-  if [ -n "$url" ]; then
-    echo "$url"
-  else
-    echo "error: no download found with filename '$filename_to_download'" >&2
-    exit 1 
-  fi
-
-  if [ -f "$filename_to_download" ]; then
-    echo "error: file '$filename_to_download' already exists in the current directory" >&2
-    exit 0
-  fi
-  curl -fL -o "$filename_to_download" -b "$cookies" "$url"
+  printf '\nTo download a file:\n\n   downloadws "Xcode_16.2.xip"\n\n'
+  exit 0
 fi
+
+[ ! -e "$filename" ] || {
+  echo "error: file already exists: $filename" >&2
+  exit 1
+}
+
+url="$(
+  jq -r --arg filename "$filename" '
+    .downloadHost as $host
+    | [.downloads[].files[] | select(.filename == $filename) | $host + .remotePath]
+    | if length == 1 then .[0] else empty end
+  ' "$list"
+)"
+
+[ -n "$url" ] || {
+  echo "error: no unique download found for filename: $filename" >&2
+  exit 1
+}
+
+echo "$url"
+curl -fL -o "$filename" -H "Cookie: $cookie_header" -b "$cookies" "$url"
