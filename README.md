@@ -5,9 +5,9 @@
 filename.
 
 It is intentionally narrow: it uses an Apple Developer web session from
-`fastlane spaceauth`, asks Apple's download service for the current download
-catalog, and either lists available files or downloads the matching file into
-the current directory.
+[`fastlane spaceauth`](https://docs.fastlane.tools/getting-started/ios/authentication/#storing-a-manually-verified-session-using-spaceauth),
+asks Apple's download service for the current download catalog, and either lists
+available files or downloads the matching file into the current directory.
 
 ## Goals
 
@@ -99,7 +99,8 @@ If you prefer not to modify your `PATH`, run the checked-out script directly:
 ## Authentication
 
 `downloadws` reads credentials from the `FASTLANE_SESSION` environment variable.
-Generate a session with:
+Generate a session with
+[`fastlane spaceauth`](https://docs.fastlane.tools/getting-started/ios/authentication/#storing-a-manually-verified-session-using-spaceauth):
 
 ```sh
 fastlane spaceauth -u apple-id@example.com
@@ -137,9 +138,27 @@ directory.
 Filename matching is exact. If Apple lists a file as `Xcode_16.2.xip`, then
 `Xcode 16.2.xip` will not match.
 
-If more than one Apple download contains the same filename, `downloadws` prints
-the matching download names, dates, and remote paths without downloading
-anything. Re-run with `--download-name` to choose the containing Apple download:
+Most filenames are unique in Apple's catalog. When they are not, `downloadws`
+refuses to guess. It prints every matching Apple download and exits before
+downloading anything:
+
+```text
+error: multiple downloads found with filename: Xcode_16.2.xip
+
+[1] Xcode 16.2
+    date: 12/11/24 10:31
+    path: /Developer_Tools/...
+
+[2] Xcode 16.2 Release Candidate
+    date: 12/03/24 09:12
+    path: /Developer_Tools/...
+
+Re-run with:
+  downloadws --download-name "<download name>" "Xcode_16.2.xip"
+```
+
+Copy the exact name from the candidate you want and pass it with
+`--download-name`:
 
 ```sh
 downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
@@ -225,12 +244,16 @@ easy to mistype.
 
 ### `multiple downloads found with filename`
 
-Copy the exact download name from the candidate list and pass it with
-`--download-name`:
+The filename exists in more than one Apple download entry, so the script did not
+download anything. Look at the numbered candidates, choose the containing Apple
+download you want, then copy its exact name into `--download-name`:
 
 ```sh
 downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
 ```
+
+The filename still comes last. `--download-name` narrows which Apple download
+entry to use; it is not a partial search term.
 
 ### Authentication or permission errors
 
