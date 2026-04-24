@@ -44,6 +44,46 @@ Install the usual command-line dependencies with Homebrew if needed:
 brew install jq fastlane
 ```
 
+## Install
+
+Install directly from GitHub's raw file URL:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/urcomputeringpal/downloadws/main/downloadws \
+  -o ~/.local/bin/downloadws
+chmod 0755 ~/.local/bin/downloadws
+```
+
+Or clone the repository and put the script somewhere on your `PATH`:
+
+```sh
+git clone https://github.com/urcomputeringpal/downloadws.git
+cd downloadws
+mkdir -p ~/.local/bin
+install -m 0755 downloadws ~/.local/bin/downloadws
+```
+
+Make sure `~/.local/bin` is on your `PATH`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+After that, run it as:
+
+```sh
+downloadws
+downloadws "Xcode_16.2.xip"
+```
+
+If you prefer not to modify your `PATH`, run the checked-out script directly:
+
+```sh
+./downloadws
+./downloadws "Xcode_16.2.xip"
+```
+
 ## Authentication
 
 `downloadws` reads credentials from the `FASTLANE_SESSION` environment variable.

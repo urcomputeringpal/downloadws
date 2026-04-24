@@ -134,7 +134,7 @@ if [ -z "$filename_to_download" ]; then
       (.files[].filename | "  - \(.)")
   ' "$list"
 
-  printf "\nTo download a file:\n\n   ./downloadws \"Xcode 42.xip\"\n\n"
+  printf "\nTo download a file:\n\n   downloadws \"Xcode 42.xip\"\n\n"
 else
   # find the download with the specified filename and output its URL
   url=$(jq -r --arg filename "$filename_to_download" '
