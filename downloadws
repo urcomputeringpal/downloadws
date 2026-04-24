@@ -1,53 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${FASTLANE_SESSION:?FASTLANE_SESSION not set. Run: fastlane spaceauth -u <apple_id_email>}"
+usage() { echo "usage: downloadws [--download-name name] [filename]"; }
 
-if [ "$#" -gt 1 ]; then
-  echo "usage: downloadws [filename]" >&2
-  exit 2
-fi
+download_name=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --download-name) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; download_name="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ "$#" -le 1 ] || { usage >&2; exit 2; }
+
+: "${FASTLANE_SESSION:?FASTLANE_SESSION not set. Run: fastlane spaceauth -u <apple_id_email>}"
 
 cookie_header="$(
   printf '%b\n' "$FASTLANE_SESSION" |
   awk '
     function emit() {
-      if (name && value) {
-        if (out) out = out "; "
-        out = out name "=" value
-      }
+      if (name && value) out = out (out ? "; " : "") name "=" value
       name = value = ""
     }
     /^[[:space:]]*-[[:space:]]*!ruby\/object:HTTP::Cookie/ { emit(); next }
-    /^[[:space:]]*name:[[:space:]]*/ {
-      sub(/^[[:space:]]*name:[[:space:]]*/, "")
-      name = $0
-      next
-    }
-    /^[[:space:]]*value:[[:space:]]*/ {
-      sub(/^[[:space:]]*value:[[:space:]]*/, "")
-      value = $0
-      next
-    }
+    /^[[:space:]]*name:[[:space:]]*/ { sub(/^[[:space:]]*name:[[:space:]]*/, ""); name = $0; next }
+    /^[[:space:]]*value:[[:space:]]*/ { sub(/^[[:space:]]*value:[[:space:]]*/, ""); value = $0; next }
     END { emit(); print out }
   '
 )"
 
-[ -n "$cookie_header" ] || {
-  echo "error: failed to extract cookies from FASTLANE_SESSION" >&2
-  exit 1
-}
+[ -n "$cookie_header" ] || { echo "error: failed to extract cookies from FASTLANE_SESSION" >&2; exit 1; }
 
-body="$(mktemp)"
-list="$(mktemp)"
-cookies="$(mktemp)"
-trap 'rm -f "$body" "$list" "$cookies"' EXIT
+body="$(mktemp)"; list="$(mktemp)"; cookies="$(mktemp)"; matches="$(mktemp)"
+trap 'rm -f "$body" "$list" "$cookies" "$matches"' EXIT
 
 downloadws_url='https://developer.apple.com/services-account/QH65B2/downloadws/listDownloads.action'
-
 curl -fsSL "$downloadws_url" -X POST -d '{}' -c "$cookies" -o "$body" \
-  -H 'Content-type: application/json' \
-  -H "Cookie: $cookie_header"
+  -H 'Content-type: application/json' -H "Cookie: $cookie_header"
 
 if ! { gunzip -c "$body" 2>/dev/null || cat "$body"; } | jq > "$list"; then
   echo "error: downloads response was not valid JSON" >&2
@@ -60,36 +51,43 @@ jq -e '.downloads | type == "array"' "$list" >/dev/null || {
 }
 
 filename="${1:-}"
-
 if [ -z "$filename" ]; then
   jq -r '
-    .downloads
-    | sort_by(.dateCreated | strptime("%m/%d/%y %H:%M") | mktime)
-    | reverse[]
+    .downloads | sort_by(.dateCreated | strptime("%m/%d/%y %H:%M") | mktime) | reverse[]
     | "\n## \(.name) (\(.dateCreated))\n------------------------------------------",
-      (.files[].filename | "  - \(.)")
+      (.files[]?.filename | "  - \(.)")
   ' "$list"
   printf '\nTo download a file:\n\n   downloadws "Xcode_16.2.xip"\n\n'
   exit 0
 fi
 
-[ ! -e "$filename" ] || {
-  echo "error: file already exists: $filename" >&2
-  exit 1
-}
+[ ! -e "$filename" ] || { echo "error: file already exists: $filename" >&2; exit 1; }
 
-url="$(
+jq --arg filename "$filename" --arg name "$download_name" '
+  .downloadHost as $host | [
+    .downloads[] as $download | $download.files[]? | select(.filename == $filename)
+    | select($name == "" or $download.name == $name)
+    | {name: $download.name, date: ($download.dateCreated // "unknown"), path: .remotePath, url: ($host + .remotePath)}
+  ]
+' "$list" > "$matches"
+
+count="$(jq length "$matches")"
+if [ "$count" -eq 0 ]; then
+  msg="error: no download found for filename: $filename"
+  [ -z "$download_name" ] || msg="$msg in download: $download_name"
+  echo "$msg" >&2
+  exit 1
+fi
+
+if [ "$count" -gt 1 ]; then
   jq -r --arg filename "$filename" '
-    .downloadHost as $host
-    | [.downloads[].files[] | select(.filename == $filename) | $host + .remotePath]
-    | if length == 1 then .[0] else empty end
-  ' "$list"
-)"
-
-[ -n "$url" ] || {
-  echo "error: no unique download found for filename: $filename" >&2
+    "error: multiple downloads found with filename: \($filename)\n",
+    (to_entries[] | "[\(.key + 1)] \(.value.name)\n    date: \(.value.date)\n    path: \(.value.path)"),
+    "\nRe-run with:\n  downloadws --download-name \"<download name>\" \"\($filename)\""
+  ' "$matches" >&2
   exit 1
-}
+fi
 
+url="$(jq -r '.[0].url' "$matches")"
 echo "$url"
 curl -fL -o "$filename" -H "Cookie: $cookie_header" -b "$cookies" "$url"

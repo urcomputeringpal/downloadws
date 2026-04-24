@@ -18,8 +18,9 @@ the current directory.
 
 ## Non-goals
 
-- Search for files by partial name, version number, or other metadata
-- Download files by URL or other identifier instead of filename
+- Features beyond listing and downloading files from Apple's download service
+- Support for downloading files by attributes other than filename, except exact
+  download name as a duplicate-filename disambiguator
 - Support for authentication methods other than environment variables
 
 ## Why this exists
@@ -84,6 +85,7 @@ After that, run it as:
 ```sh
 downloadws
 downloadws "Xcode_16.2.xip"
+downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
 ```
 
 If you prefer not to modify your `PATH`, run the checked-out script directly:
@@ -91,6 +93,7 @@ If you prefer not to modify your `PATH`, run the checked-out script directly:
 ```sh
 ./downloadws
 ./downloadws "Xcode_16.2.xip"
+./downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
 ```
 
 ## Authentication
@@ -133,6 +136,14 @@ directory.
 
 Filename matching is exact. If Apple lists a file as `Xcode_16.2.xip`, then
 `Xcode 16.2.xip` will not match.
+
+If more than one Apple download contains the same filename, `downloadws` prints
+the matching download names, dates, and remote paths without downloading
+anything. Re-run with `--download-name` to choose the containing Apple download:
+
+```sh
+downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
+```
 
 ## Installing Xcode After Download
 
@@ -181,6 +192,8 @@ downloadws "Xcode_16.2.xip"
 
 - Existing files are not overwritten. If the target filename already exists in
   the current directory, the script exits without replacing it.
+- Duplicate filenames are not guessed. The script exits with matching candidates
+  and accepts `--download-name` to choose one.
 - Downloaded `.xip` and `.dmg` files are ignored by this repository's
   `.gitignore`.
 - The script prints a short diagnostic summary when Apple's response does not
@@ -209,6 +222,15 @@ session and make sure the full value is assigned to `FASTLANE_SESSION`.
 Run `downloadws` again and copy the exact filename from the listing. Apple
 filenames often use underscores, version numbers, and platform names that are
 easy to mistype.
+
+### `multiple downloads found with filename`
+
+Copy the exact download name from the candidate list and pass it with
+`--download-name`:
+
+```sh
+downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
+```
 
 ### Authentication or permission errors
 
