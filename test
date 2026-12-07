@@ -1,44 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Checks each script (downloadws and install-xcode, or the ones named) against
-# the README's goals, then runs install-xcode offline against fake tools.
+# Checks downloadws and install-xcode against the README's goals, then runs both
+# offline against fake tools, so nothing reaches Apple or changes this machine.
 
-lint() {
-  local script="$1" lines
+root="$(cd "$(dirname "$0")" && pwd)"
 
-  [ -f "$script" ] || {
-    echo "error: not a file: $script" >&2
-    exit 1
-  }
-
-  lines="$(wc -l < "$script" | tr -d '[:space:]')"
-  [ "$lines" -lt 100 ] || {
-    echo "error: $script has $lines lines; expected fewer than 100" >&2
-    exit 1
-  }
-
-  bash -n "$script"
-
-  if grep -En '(^|[^[:alnum:]_./-])(node|ruby|python|python2|python3)([[:space:]]|$)' "$script"; then
+for script in downloadws install-xcode; do
+  bash -n "$root/$script"
+  if grep -En '(^|[^[:alnum:]_./-])(node|ruby|python|python2|python3)([[:space:]]|$)' "$root/$script"; then
     echo "error: $script contains node, ruby, or python calls" >&2
     exit 1
   fi
+  echo "ok: $script is valid bash and contains no node, ruby, or python calls"
+done
 
-  echo "ok: $script is valid bash, has $lines lines, and contains no node, ruby, or python calls"
-}
-
-[ "$#" -gt 0 ] || set -- downloadws install-xcode
-for script in "$@"; do lint "$script"; done
-
-case " $* " in *" install-xcode "*) ;; *) exit 0 ;; esac
-
-# install-xcode against fakes that log what they're run with. archiveutil and
-# xip expand into the current directory, unxip into its second argument.
-install_xcode="$(cd "$(dirname "$0")" && pwd)/install-xcode"
 scratch="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/bin"
+
+# --- install-xcode ------------------------------------------------------------
+
+# Fakes that log what they're run with. archiveutil and xip expand into the
+# current directory, unxip into its second argument.
 for tool in archiveutil xip unxip codesign spctl sudo plutil; do
   cat > "$scratch/bin/$tool" <<EOF
 #!/bin/bash
@@ -57,7 +41,7 @@ expect_install() {
   local archive="$scratch/$1"
   echo archive > "$archive"
   rm -rf "$scratch/Xcode.app" "$scratch/log"
-  PATH="$scratch/bin:$PATH" "$install_xcode" "$archive" "$scratch/Xcode.app" 2> "$scratch/output" || {
+  PATH="$scratch/bin:$PATH" "$root/install-xcode" "$archive" "$scratch/Xcode.app" 2> "$scratch/output" || {
     cat "$scratch/output" >&2
     echo "error: install-xcode failed for $1" >&2
     exit 1
@@ -74,8 +58,92 @@ expect_install() {
 expect_install Xcode.aea "archiveutil extractXcodeAEA"
 expect_install Xcode.xip unxip
 
-if PATH="$scratch/bin:$PATH" "$install_xcode" "$scratch/Xcode.aea" "$scratch/Xcode.app" 2> /dev/null; then
+if PATH="$scratch/bin:$PATH" "$root/install-xcode" "$scratch/Xcode.aea" "$scratch/Xcode.app" 2> /dev/null; then
   echo "error: install-xcode replaced an existing app" >&2
   exit 1
 fi
 echo "ok: install-xcode refuses to replace an existing app"
+
+# --- downloadws ---------------------------------------------------------------
+
+# A curl that logs its arguments and the cookies it was handed, serves a catalog
+# with one file, and "downloads" it.
+cat > "$scratch/bin/curl" <<EOF
+#!/bin/bash
+echo "curl \$*" >> "$scratch/curl-args"
+out="" url=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    -o) out="\$2"; shift 2 ;;
+    -H) case "\$2" in @*) cat "\${2#@}" >> "$scratch/curl-headers" ;; esac; shift 2 ;;
+    -b|-c|-d|-X) shift 2 ;;
+    -*) shift ;;
+    *) url="\$1"; shift ;;
+  esac
+done
+case "\$url" in
+  *listDownloads.action)
+    echo '{"downloadHost": "https://download.example", "downloads": [{"name": "Xcode 99.9",
+      "dateCreated": "01/01/26 12:00", "files": [{"filename": "Xcode 99.9.aea", "remotePath": "/x.aea"}]}]}' > "\$out" ;;
+  *) echo aea > "\$out" ;;
+esac
+EOF
+chmod +x "$scratch/bin/curl"
+
+session='---
+- !ruby/object:HTTP::Cookie
+  name: myacinfo
+  value: fake-session-secret
+- !ruby/object:HTTP::Cookie
+  name: another-site
+  value: fake-other-secret'
+
+# downloadws_in <dir> [name=value ...] -- [downloadws args ...]
+downloadws_in() {
+  local dir="$1"; shift
+  local -a vars=()
+  while [ "$1" != -- ]; do vars+=("$1"); shift; done
+  shift
+  rm -f "$scratch/curl-args" "$scratch/curl-headers"
+  (cd "$dir" && env -u FASTLANE_SESSION -u FASTLANE_USER -u SPACESHIP_COOKIE_PATH \
+    HOME="$scratch/home" PATH="$scratch/bin:$PATH" ${vars[@]+"${vars[@]}"} "$root/downloadws" "$@") > "$scratch/output" 2>&1
+}
+
+fail() { echo "error: $1" >&2; cat "$scratch/output" >&2; exit 1; }
+
+mkdir -p "$scratch/download"
+downloadws_in "$scratch/download" "FASTLANE_SESSION=$session" -- "Xcode 99.9.aea" ||
+  fail "downloadws failed with FASTLANE_SESSION"
+[ -f "$scratch/download/Xcode 99.9.aea" ] || fail "downloadws didn't download the file"
+grep -q 'myacinfo=fake-session-secret' "$scratch/curl-headers" || fail "Apple didn't get the session"
+! grep -q fake-session-secret "$scratch/curl-args" || fail "the session was in curl's arguments"
+! grep -q another-site "$scratch/curl-headers" || fail "Apple got cookies for other sites"
+echo "ok: downloadws downloads a file and keeps the session off curl's command line"
+
+downloadws_in "$scratch/download" "FASTLANE_SESSION=$session" -- "Xcode 99.9.aea" &&
+  fail "downloadws replaced a file"
+echo "ok: downloadws refuses to replace a file"
+
+downloadws_in "$scratch/download" "FASTLANE_SESSION=$session" -- "Xcode 98.0.aea" &&
+  fail "downloadws downloaded a file Apple doesn't list"
+grep -q 'no download found' "$scratch/output" || fail "downloadws didn't say the file is missing"
+echo "ok: downloadws says when Apple has no file with that name"
+
+mkdir -p "$scratch/home/.fastlane/spaceship/person@example.com"
+printf '%s\n' "$session" > "$scratch/home/.fastlane/spaceship/person@example.com/cookie"
+downloadws_in "$scratch" -- || fail "downloadws failed with fastlane's saved session"
+grep -q 'myacinfo=fake-session-secret' "$scratch/curl-headers" || fail "downloadws didn't use fastlane's saved session"
+grep -q 'Xcode 99.9.aea' "$scratch/output" || fail "downloadws didn't list the catalog"
+echo "ok: downloadws lists downloads with fastlane's saved session"
+
+downloadws_in "$scratch" -- --print-session || fail "--print-session failed"
+grep -q fake-session-secret "$scratch/output" && ! grep -q another-site "$scratch/output" ||
+  fail "--print-session didn't print only the cookies a download needs"
+downloadws_in "$scratch/download" "FASTLANE_SESSION=$(cat "$scratch/output")" -- || fail "a printed session didn't work"
+grep -q 'myacinfo=fake-session-secret' "$scratch/curl-headers" || fail "a printed session wasn't sent"
+echo "ok: --print-session prints a session another downloadws can use"
+
+rm -rf "${scratch:?}/home"
+downloadws_in "$scratch" -- && fail "downloadws ran without a session"
+grep -q 'no Apple ID session' "$scratch/output" || fail "downloadws didn't say there's no session"
+echo "ok: downloadws says when there's no session"

@@ -1,12 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage() { echo "usage: downloadws [--download-name name] [filename]"; }
+usage() {
+  cat <<'EOF'
+usage: downloadws [--download-name name] [filename]
+       downloadws --print-session
+
+Lists Apple Developer downloads, or downloads the file with the given name.
+
+Signs in with FASTLANE_SESSION (from `fastlane spaceauth`) if it's set.
+Otherwise uses the session fastlane saves after logging in, at
+${SPACESHIP_COOKIE_PATH:-~/.fastlane}/spaceship/$FASTLANE_USER/cookie.
+FASTLANE_USER can be left unset if only one Apple ID has logged in.
+
+--print-session prints the cookies from that session that a download needs,
+for piping to another Mac's downloadws as its FASTLANE_SESSION.
+EOF
+}
 
 download_name=""
+print_session=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --download-name) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; download_name="$2"; shift 2 ;;
+    --print-session) print_session=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
     -*) usage >&2; exit 2 ;;
@@ -15,13 +32,35 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$#" -le 1 ] || { usage >&2; exit 2; }
 
-: "${FASTLANE_SESSION:?FASTLANE_SESSION not set. Run: fastlane spaceauth -u <apple_id_email>}"
+session_cookies() {
+  if [ -n "${FASTLANE_SESSION:-}" ]; then
+    printf '%b\n' "$FASTLANE_SESSION"
+    return
+  fi
 
-cookie_header="$(
-  printf '%b\n' "$FASTLANE_SESSION" |
-  awk '
+  local dir="${SPACESHIP_COOKIE_PATH:-$HOME/.fastlane}/spaceship" jar
+  if [ -n "${FASTLANE_USER:-}" ]; then
+    jar="$dir/$FASTLANE_USER/cookie"
+  else
+    set -- "$dir"/*/cookie
+    [ "$#" -le 1 ] || { echo "error: $dir has sessions for several Apple IDs; set FASTLANE_USER" >&2; return 1; }
+    jar="$1"
+  fi
+  [ -f "$jar" ] || { echo "error: no Apple ID session. Set FASTLANE_SESSION, or log in with fastlane so $jar exists" >&2; return 1; }
+  cat "$jar"
+}
+
+# fastlane's saved session also has cookies for other Apple sites, so send only
+# the ones `fastlane spaceauth` exports. --print-session keeps them in the format
+# this awk reads, so the downloadws it's piped to can read them too.
+session="$(
+  session_cookies |
+  awk -v print_session="$print_session" '
     function emit() {
-      if (name && value) out = out (out ? "; " : "") name "=" value
+      if (name && value && (name ~ /^(myacinfo|DES)/ || name == "dqsid")) {
+        if (print_session) out = out "- !ruby/object:HTTP::Cookie\n  name: " name "\n  value: " value "\n"
+        else out = out (out ? "; " : "") name "=" value
+      }
       name = value = ""
     }
     /^[[:space:]]*-[[:space:]]*!ruby\/object:HTTP::Cookie/ { emit(); next }
@@ -31,14 +70,22 @@ cookie_header="$(
   '
 )"
 
-[ -n "$cookie_header" ] || { echo "error: failed to extract cookies from FASTLANE_SESSION" >&2; exit 1; }
+[ -n "$session" ] || { echo "error: failed to extract Apple ID session cookies" >&2; exit 1; }
 
-body="$(mktemp)"; list="$(mktemp)"; cookies="$(mktemp)"; matches="$(mktemp)"
-trap 'rm -f "$body" "$list" "$cookies" "$matches"' EXIT
+if [ -n "$print_session" ]; then
+  printf '%s\n' "$session"
+  exit 0
+fi
+
+body="$(mktemp)"; list="$(mktemp)"; cookies="$(mktemp)"; matches="$(mktemp)"; headers="$(mktemp)"
+trap 'rm -f "$body" "$list" "$cookies" "$matches" "$headers"' EXIT
+
+# Hand curl the session in a file so it doesn't show up in the process list.
+printf 'Cookie: %s\n' "$session" > "$headers"
 
 downloadws_url='https://developer.apple.com/services-account/QH65B2/downloadws/listDownloads.action'
 curl -fsSL "$downloadws_url" -X POST -d '{}' -c "$cookies" -o "$body" \
-  -H 'Content-type: application/json' -H "Cookie: $cookie_header"
+  -H 'Content-type: application/json' -H @"$headers"
 
 if ! { gunzip -c "$body" 2>/dev/null || cat "$body"; } | jq > "$list"; then
   echo "error: downloads response was not valid JSON" >&2
@@ -90,4 +137,4 @@ fi
 
 url="$(jq -r '.[0].url' "$matches")"
 echo "$url"
-curl -fL -o "$filename" -H "Cookie: $cookie_header" -b "$cookies" "$url"
+curl -fL -o "$filename" -H @"$headers" -b "$cookies" "$url"
