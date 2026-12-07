@@ -1,0 +1,67 @@
+#!/bin/bash -e
+# Copyright 2024 Namespace Labs Inc. Licensed under the MIT License.
+# Adapted from https://github.com/namespacelabs/xcode-install's install_xcode.sh.
+# See LICENSE.
+
+log() { echo "$@" >&2; }
+die() { log "$@"; exit 1; }
+[ $# -eq 2 ] || die "usage: $0 path/to/Xcode.{aea,xip} /Applications/Xcode.app"
+
+archive=$1
+dest=$2
+[ -f "$archive" ] || die "$archive doesn't exist"
+# mv would put the new Xcode inside an existing app.
+[ ! -e "$dest" ] || die "$dest already exists"
+archive_path=$(cd "$(dirname "$archive")" && pwd -P)/$(basename "$archive")
+tmp=$(mktemp -d)
+
+cleanup() {
+    set +e
+    if [ -d "$tmp" ]; then
+        log "Removing $tmp..."
+        rm -rf "$tmp"
+    fi
+}
+trap cleanup EXIT
+
+log "Expanding $archive into $tmp..."
+case "$archive" in
+    *.aea)
+        # Xcodes after 27.3 come as Apple Encrypted Archives. archiveutil is in
+        # /usr/bin on macOS 27.2, and extracts into the current directory.
+        command -v archiveutil >/dev/null ||
+            die "expanding $archive needs archiveutil, which this Mac doesn't have. macOS 27.2 has it in /usr/bin."
+        (cd "$tmp" && archiveutil extractXcodeAEA "$archive_path")
+        ;;
+    *.xip)
+        if command -v unxip >/dev/null; then
+            unxip "$archive_path" "$tmp"
+        else
+            # Slower, but every Mac has it.
+            (cd "$tmp" && xip --expand "$archive_path")
+        fi
+        ;;
+    *) die "don't know how to expand $archive: expected an .aea or a .xip" ;;
+esac
+
+set -- "$tmp"/*.app
+[ $# -eq 1 ] && [ -d "$1" ] || die "expected one app in $archive, found: $(ls "$tmp")"
+bundle=$1
+
+log "Verifying $bundle..."
+codesign -vv -d "$bundle"
+spctl --assess --verbose --type execute "$bundle"
+
+log "Moving $bundle to $dest..."
+mv "$bundle" "$dest"
+
+# Set INSTALL_XCODE_SKIP_FIRST_LAUNCH to run these later, like once nothing is
+# using the Xcode this one replaces: the first launch updates system frameworks.
+if [ -z "${INSTALL_XCODE_SKIP_FIRST_LAUNCH:-}" ]; then
+    log "Running firstRun..."
+    sudo "$dest/Contents/Developer/usr/bin/xcodebuild" -license accept
+    sudo "$dest/Contents/Developer/usr/bin/xcodebuild" -runFirstLaunch
+fi
+
+version=$(plutil -extract CFBundleShortVersionString raw "$dest/Contents/Info.plist")
+log "Installed Xcode ${version}."

@@ -1,24 +1,81 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script="${1:-downloadws}"
+# Checks each script (downloadws and install-xcode, or the ones named) against
+# the README's goals, then runs install-xcode offline against fake tools.
 
-[ -f "$script" ] || {
-  echo "error: not a file: $script" >&2
-  exit 1
+lint() {
+  local script="$1" lines
+
+  [ -f "$script" ] || {
+    echo "error: not a file: $script" >&2
+    exit 1
+  }
+
+  lines="$(wc -l < "$script" | tr -d '[:space:]')"
+  [ "$lines" -lt 100 ] || {
+    echo "error: $script has $lines lines; expected fewer than 100" >&2
+    exit 1
+  }
+
+  bash -n "$script"
+
+  if grep -En '(^|[^[:alnum:]_./-])(node|ruby|python|python2|python3)([[:space:]]|$)' "$script"; then
+    echo "error: $script contains node, ruby, or python calls" >&2
+    exit 1
+  fi
+
+  echo "ok: $script is valid bash, has $lines lines, and contains no node, ruby, or python calls"
 }
 
-lines="$(wc -l < "$script" | tr -d '[:space:]')"
-[ "$lines" -lt 100 ] || {
-  echo "error: $script has $lines lines; expected fewer than 100" >&2
-  exit 1
+[ "$#" -gt 0 ] || set -- downloadws install-xcode
+for script in "$@"; do lint "$script"; done
+
+case " $* " in *" install-xcode "*) ;; *) exit 0 ;; esac
+
+# install-xcode against fakes that log what they're run with. archiveutil and
+# xip expand into the current directory, unxip into its second argument.
+install_xcode="$(cd "$(dirname "$0")" && pwd)/install-xcode"
+scratch="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/bin"
+for tool in archiveutil xip unxip codesign spctl sudo plutil; do
+  cat > "$scratch/bin/$tool" <<EOF
+#!/bin/bash
+echo "$tool \$*" >> "$scratch/log"
+case $tool in
+  archiveutil|xip) mkdir -p Xcode.app/Contents ;;
+  unxip) mkdir -p "\$2/Xcode.app/Contents" ;;
+  plutil) echo 99.9 ;;
+esac
+EOF
+  chmod +x "$scratch/bin/$tool"
+done
+
+# expect_install <archive> <tool it should expand with>
+expect_install() {
+  local archive="$scratch/$1"
+  echo archive > "$archive"
+  rm -rf "$scratch/Xcode.app" "$scratch/log"
+  PATH="$scratch/bin:$PATH" "$install_xcode" "$archive" "$scratch/Xcode.app" 2> "$scratch/output" || {
+    cat "$scratch/output" >&2
+    echo "error: install-xcode failed for $1" >&2
+    exit 1
+  }
+  [ -d "$scratch/Xcode.app/Contents" ] && grep -q "^$2 .*$archive" "$scratch/log" &&
+    grep -q 'sudo .*xcodebuild -runFirstLaunch' "$scratch/log" || {
+    cat "$scratch/log" >&2
+    echo "error: install-xcode didn't expand $1 with $2 and install it" >&2
+    exit 1
+  }
+  echo "ok: install-xcode installs Xcode from $1 with $2"
 }
 
-bash -n "$script"
+expect_install Xcode.aea "archiveutil extractXcodeAEA"
+expect_install Xcode.xip unxip
 
-if grep -En '(^|[^[:alnum:]_./-])(node|ruby|python|python2|python3)([[:space:]]|$)' "$script"; then
-  echo "error: $script contains node, ruby, or python calls" >&2
+if PATH="$scratch/bin:$PATH" "$install_xcode" "$scratch/Xcode.aea" "$scratch/Xcode.app" 2> /dev/null; then
+  echo "error: install-xcode replaced an existing app" >&2
   exit 1
 fi
-
-echo "ok: $script is valid bash, has $lines lines, and contains no node, ruby, or python calls"
+echo "ok: install-xcode refuses to replace an existing app"
