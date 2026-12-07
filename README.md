@@ -22,6 +22,8 @@ available files or downloads the matching file into the current directory.
 - Support for downloading files by attributes other than filename, except exact
   download name as a duplicate-filename disambiguator
 - Support for authentication methods other than environment variables
+- Managing Xcode versions. The separate `install-xcode` script installs one
+  downloaded Xcode, and that's all
 
 ## Why this exists
 
@@ -33,10 +35,11 @@ This script keeps the automation small and explicit:
 - matching is done by filename
 - the selected file is downloaded with `curl`
 
-It does not try to install Xcode for you, manage versions, switch active
-developer directories, or replace a full Xcode manager. For installation, pair
-the downloaded files with tools like [`xcodes`](https://github.com/XcodesOrg/xcodes)
-or [`xcode-install`](https://github.com/namespacelabs/xcode-install).
+It does not manage Xcode versions, switch active developer directories, or
+replace a full Xcode manager. To install a downloaded Xcode, use this
+repository's `install-xcode` (see
+[Installing Xcode After Download](#installing-xcode-after-download)) or a tool
+like [`xcodes`](https://github.com/XcodesOrg/xcodes).
 
 ## Requirements
 
@@ -65,13 +68,13 @@ curl -fsSL https://raw.githubusercontent.com/urcomputeringpal/downloadws/main/do
 chmod 0755 ~/.local/bin/downloadws
 ```
 
-Or clone the repository and put the script somewhere on your `PATH`:
+Or clone the repository and put the scripts somewhere on your `PATH`:
 
 ```sh
 git clone https://github.com/urcomputeringpal/downloadws.git
 cd downloadws
 mkdir -p ~/.local/bin
-install -m 0755 downloadws ~/.local/bin/downloadws
+install -m 0755 downloadws install-xcode ~/.local/bin/
 ```
 
 Make sure `~/.local/bin` is on your `PATH`:
@@ -166,23 +169,39 @@ downloadws --download-name "Xcode 16.2" "Xcode_16.2.xip"
 
 ## Installing Xcode After Download
 
-`downloadws` only downloads files. Once you have an Xcode `.xip`, install and
-select it with the Xcode manager you prefer.
+`downloadws` only downloads files. Xcode 27.3 is the last Xcode Apple ships as a
+`.xip`. Later releases come as an Apple Encrypted Archive (`.aea`), which
+`archiveutil extractXcodeAEA` expands (see the
+[Xcode 27.3 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27_3-release-notes)).
+`archiveutil` is in `/usr/bin` on macOS 27.2.
 
-With `xcodes`:
+`install-xcode`, adapted from
+[`namespacelabs/xcode-install`](https://github.com/namespacelabs/xcode-install),
+installs either kind:
+
+```sh
+./install-xcode ./Xcode_16.2.xip /Applications/Xcode-16.2.app
+```
+
+It expands the archive (with `archiveutil` for an `.aea`, and `unxip` or `xip`
+for a `.xip`), checks the app's signature, moves it to the path you give, and
+runs `xcodebuild -license accept` and `xcodebuild -runFirstLaunch`. It refuses
+to replace an app that's already there. Set `INSTALL_XCODE_SKIP_FIRST_LAUNCH=1`
+to leave the first launch for later, since it updates system frameworks that
+other Xcodes use too. Select the new Xcode yourself:
+
+```sh
+sudo xcode-select -s /Applications/Xcode-16.2.app
+```
+
+With `xcodes`, for a `.xip`:
 
 ```sh
 xcodes install 16.2 --path ./Xcode_16.2.xip
 xcodes select 16.2
 ```
 
-With [`namespacelabs/xcode-install`](https://github.com/namespacelabs/xcode-install):
-
-```sh
-install_xcode.sh ./Xcode_16.2.xip /Applications/Xcode-16.2.app
-```
-
-Check the documentation for your installed version of those tools, since command
+Check the documentation for your installed version of `xcodes`, since command
 names and flags can vary by release.
 
 ## Examples
@@ -213,7 +232,7 @@ downloadws "Xcode_16.2.xip"
   the current directory, the script exits without replacing it.
 - Duplicate filenames are not guessed. The script exits with matching candidates
   and accepts `--download-name` to choose one.
-- Downloaded `.xip` and `.dmg` files are ignored by this repository's
+- Downloaded `.aea`, `.xip` and `.dmg` files are ignored by this repository's
   `.gitignore`.
 - The script prints a short diagnostic summary when Apple's response does not
   contain the expected download catalog.
@@ -262,4 +281,6 @@ file from the Apple Developer downloads page in a browser.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE), which also has the license of
+[`namespacelabs/xcode-install`](https://github.com/namespacelabs/xcode-install),
+which `install-xcode` is adapted from.
